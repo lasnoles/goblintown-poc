@@ -1,0 +1,20 @@
+{
+  "name": "CMP-5 Inward decision workflow",
+  "package": "decision",
+  "outFile": "lane/hkfps/inward/decision/decision.go",
+  "does": "The latency-budgeted inward decision workflow. It must resolve the beneficiary AND prove postability, run AML/sanction screening under a hard deadline, decide ACCP or RJCT, persist the decision plus the serialized pacs.002 bytes AND enqueue the settlement workflow in ONE transaction, then emit pacs.002. The ledger credit happens later in the settlement workflow, NOT here — this keeps the slow ledger off the tight HKICL response window.",
+  "allowedImports": [
+    "context",
+    "encoding/json",
+    "errors",
+    "time",
+    "github.com/goblinetown/payment-engine/kernel",
+    "github.com/goblinetown/payment-engine/lane/durable"
+  ],
+  "forbiddenImports": ["dbos", "temporal"],
+  "forbiddenCalls": [".Reserve(", ".Finalize(", ".Credit(", ".Release("],
+  "forbiddenRefs": ["kernel.Ledger"],
+  "contractFiles": ["kernel/contracts.go", "lane/durable/durable.go"],
+  "accepts": ["R-IN-3", "R-IN-4", "R-IN-5", "R-IN-6", "R-IN-7", "R-NFR-2"],
+  "guidance": "Define func NewInwardDecisionWorkflow(k kernel.Kernel) durable.WorkflowFunc returning a closure func(wctx durable.WorkflowCtx) ([]byte, error). The ledger is intentionally NOT used here (decision only; settlement does the credit) — do not reference kernel.Ledger. Logic: (1) uetr := wctx.WorkflowID(); raw := wctx.Input() (the pacs.008 bytes). (2) STEP \"parse\" durable.RetryTransient: k.ISO.Parse(ctx, raw) to extract fields (beneficiary account, amount, currency). (3) STEP \"resolveAndPostability\" durable.RetryTransient: prove the beneficiary account exists, is open/unblocked, currency matches; if not postable, mark a local decision variable as RJCT with an ISO reason code like AC04/AC06/AC03. (4) STEP \"screening\" with durable.RetryTransient but conceptually deadline-bounded: run AML/sanction screening; a HARD sanctions hit means decision RJCT (reason AM05) and must never be parked; a screening timeout or needs-review means decision ACCP-into-HOLD (accept to clearing, settle into a hold account). Add a // CONTRACT-ASSUMPTION(C1,C4) comment that the response window and accept-then-screen legality are HKICL/HKMA-dependent. (5) Build the pacs.002 bytes via STEP \"buildPacs002\" calling k.ISO.Build(ctx, kernel.Pacs002, map[string]string{\"uetr\": uetr, \"status\": decision}). (6) STEP \"commitDecision\" durable.RetryUntilSuccess: this StepFunc receives (ctx, tx durable.Tx). If decision is ACCP, call tx.EnqueueWorkflow(\"InwardSettlement\", uetr, raw) so the settlement is durably scheduled in the SAME transaction that records the decision; if decision is RJCT do not enqueue. Return the pacs.002 bytes from this step. (7) Return the pacs.002 bytes as the workflow result (the caller emits them to HKICL). The decision and pacs.002 bytes must be committed BEFORE any wire send; the ACCP-and-enqueue must be atomic so there is never an accept without a scheduled credit."
+}

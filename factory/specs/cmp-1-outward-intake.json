@@ -1,0 +1,21 @@
+{
+  "name": "CMP-1 Outward intake handler",
+  "package": "outward",
+  "outFile": "lane/hkfps/outward/intake.go",
+  "does": "HTTP intake for an outward HK-FPS credit transfer. It is the synchronous, sub-50ms front door: it validates the request, atomically claims the client idempotency key, durably starts the OutwardCreditTransfer workflow, and returns 202 Accepted. It performs NO money movement on this path (settlement is fully asynchronous in the workflow).",
+  "allowedImports": [
+    "context",
+    "crypto/sha256",
+    "encoding/json",
+    "net/http",
+    "time",
+    "github.com/goblinetown/payment-engine/kernel",
+    "github.com/goblinetown/payment-engine/lane/durable"
+  ],
+  "forbiddenImports": ["dbos", "temporal"],
+  "forbiddenCalls": [".Reserve(", ".Finalize(", ".Credit("],
+  "forbiddenRefs": ["kernel.Ledger"],
+  "contractFiles": ["kernel/contracts.go", "lane/durable/durable.go"],
+  "accepts": ["R-NFR-1", "R-OUT-1", "R-IDEM-1"],
+  "guidance": "Define an exported struct IntakeHandler with two unexported fields: idem kernel.IdempotencyStore and rt durable.Runtime. Provide a constructor func NewIntakeHandler(idem kernel.IdempotencyStore, rt durable.Runtime) *IntakeHandler. Define an exported request struct OutwardRequest with json-tagged fields: IdempotencyKey string (json:\"idempotency_key\"), Rail string, AmountMinor int64 (json:\"amount_minor\"), Currency string, DebtorAccount string (json:\"debtor_account\"), Beneficiary string. Implement func (h *IntakeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request). Logic: (1) if r.Method != http.MethodPost write http.StatusMethodNotAllowed and return. (2) Limit the body with http.MaxBytesReader to 65536 bytes, then json.NewDecoder(r.Body).Decode into OutwardRequest; on error write 400. (3) Read the idempotency key from the X-Idempotency-Key header; if empty fall back to the body IdempotencyKey field; if still empty write 400. (4) Build ctx with context.WithTimeout(r.Context(), 40*time.Millisecond) and defer cancel. (5) Compute a payload hash with sha256.Sum256 over the raw decoded fields (marshal the request back to json and hash it). (6) Call h.idem.Claim(ctx, key, hash[:], 24*time.Hour). The signature is Claim(ctx, key string, payloadHash []byte, ttl time.Duration) (won bool, prior []byte, priorHash []byte, err error). If err != nil, write http.StatusServiceUnavailable (fail closed) and return. (7) If won is false, the key was already used: write 202 and the prior bytes verbatim (replay) and return. (8) If won is true: marshal the OutwardRequest to json bytes as the workflow input, then call h.rt.Start(ctx, \"OutwardCreditTransfer\", key, input). Start has signature Start(ctx, name string, workflowID string, input []byte) error. If Start errors, call h.idem.Release(ctx, key) to release the claim and write http.StatusServiceUnavailable, then return. (9) On success build a small response struct with json fields payment_id (set to key) and status (set to \"RECEIVED\"), marshal it, call h.idem.Complete(ctx, key, respBytes), set Content-Type application/json, WriteHeader(http.StatusAccepted), and write respBytes. Keep the handler safe for concurrent use (no mutable shared state). Add a // CONTRACT-ASSUMPTION(B1) comment near the workflow start noting that idempotency-key reuse semantics depend on the HKICL dedupe window."
+}

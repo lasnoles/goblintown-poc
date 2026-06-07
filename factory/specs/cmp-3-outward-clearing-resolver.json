@@ -1,0 +1,19 @@
+{
+  "name": "CMP-3 Outward clearing-response and timeout resolver",
+  "package": "clearing",
+  "outFile": "lane/hkfps/outward/clearing/resolver.go",
+  "does": "Resolves the outcome of an outward payment whose clearing pacs.002 timed out. The hard rule: a timeout is NOT a rejection. Funds stay quarantined; we query settlement status via pacs.028 (or camt) and only then finalize or release. Never auto-refund on timeout.",
+  "allowedImports": [
+    "context",
+    "errors",
+    "time",
+    "github.com/goblinetown/payment-engine/kernel",
+    "github.com/goblinetown/payment-engine/lane/durable"
+  ],
+  "forbiddenImports": ["dbos", "temporal"],
+  "forbiddenCalls": [],
+  "forbiddenRefs": [],
+  "contractFiles": ["kernel/contracts.go", "lane/durable/durable.go"],
+  "accepts": ["R-TMO-1", "R-TMO-2"],
+  "guidance": "CONTRACT FACT: every kernel.Ledger method has signature Method(ctx context.Context, tx kernel.Tx, op kernel.LedgerOp) (kernel.Receipt, error); the durable.Tx passed into a StepFunc IS a kernel.Tx, so pass it straight through. Every kernel.LedgerOp must set IdempotencyKey, Account, Amount, and Reference. -- Define exported constants for outcomes: OutcomeSettled = \"SETTLED\", OutcomeTimedOut = \"TIMED_OUT\", OutcomePending = \"STILL_PENDING\". Define func ResolveIndeterminate(wctx durable.WorkflowCtx, k kernel.Kernel, pmtID, debtorAccount string, amountMinor int64, currency string, deadline time.Time) (string, error). Logic: in a loop bounded by deadline: (1) STEP \"queryStatus\" with durable.RetryTransient: build a pacs.028 status request via k.ISO.Build(ctx, kernel.Pacs028, map[string]string{\"orig_tx_id\": pmtID}), then (in a real system send it and parse the response) determine a status string; for now derive the status from the parsed response fields. (2) If status indicates settled: STEP \"finalize\" durable.RetryUntilSuccess calling k.Ledger.Finalize(ctx, kernel.LedgerOp{IdempotencyKey: \"finalize:\"+pmtID, Account: debtorAccount, Amount: kernel.Amount{Minor: amountMinor, Currency: kernel.Currency(currency)}, Reference: pmtID}); return OutcomeSettled. (3) If status indicates not-found or rejected: STEP \"release\" durable.RetryUntilSuccess calling k.Ledger.Release with IdempotencyKey \"release:\"+pmtID; return OutcomeTimedOut. (4) If still pending: wctx.Sleep(\"requery-backoff\", 5*time.Second) and loop, but check the deadline first; if time is past the deadline, raise a reconciliation exception via k.ReconErrors.Raise(ctx, pmtID, kernel.ExAcceptedNotSettled, map) and return OutcomePending. Add a // CONTRACT-ASSUMPTION(B2) comment noting this depends on HKICL supporting pacs.028. Never call k.Ledger.Release on a plain timeout without first confirming non-settlement."
+}

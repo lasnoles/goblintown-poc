@@ -1,0 +1,17 @@
+# Claude Code local state
+.claude/
+
+# Factory run artifacts (generated)
+factory/out/
+
+# Go build output
+*.test
+*.out
+bin/
+dist/
+
+# OS / editor cruft
+.DS_Store
+*.swp
+.idea/
+.vscode/

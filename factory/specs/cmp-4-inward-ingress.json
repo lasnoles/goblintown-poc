@@ -1,0 +1,21 @@
+{
+  "name": "CMP-4 Inward ingress and dedupe",
+  "package": "inwardingress",
+  "outFile": "lane/hkfps/inward/ingress/ingress.go",
+  "does": "Receives an inbound pacs.008 from HKICL clearing. Dedupes on UETR against retransmits (HKICL may resend). A new message starts the InwardDecision workflow; a retransmit replays the stored pacs.002 verbatim ONLY after verifying the retransmitted payload is byte-identical, else rejects with an alarm.",
+  "allowedImports": [
+    "context",
+    "crypto/sha256",
+    "net/http",
+    "time",
+    "github.com/goblinetown/payment-engine/kernel",
+    "github.com/goblinetown/payment-engine/lane/durable"
+  ],
+  "forbiddenImports": ["dbos", "temporal"],
+  "forbiddenCalls": [".Reserve(", ".Finalize(", ".Credit("],
+  "forbiddenRefs": ["kernel.Ledger"],
+  "forbiddenRefs": ["kernel.Ledger"],
+  "contractFiles": ["kernel/contracts.go", "lane/durable/durable.go"],
+  "accepts": ["R-IN-1", "R-IN-2", "R-IDEM-4"],
+  "guidance": "Define struct InwardIngress with fields iso kernel.ISO20022, idem kernel.IdempotencyStore, rt durable.Runtime, and a constructor NewInwardIngress(iso kernel.ISO20022, idem kernel.IdempotencyStore, rt durable.Runtime) *InwardIngress. Implement func (h *InwardIngress) ServeHTTP(w http.ResponseWriter, r *http.Request). Logic: (1) require POST else 405. (2) read body bounded by http.MaxBytesReader to 262144 bytes. (3) parse with h.iso.Parse(ctx, raw); the parsed kernel.ISOMessage has a UETR field. Build ctx with context.WithTimeout(r.Context(), 2*time.Second) and defer cancel. (4) compute payloadHash := sha256.Sum256(raw). (5) won, prior, priorHash, err := h.idem.Claim(ctx, \"inward:\"+msg.UETR, payloadHash[:], 72*time.Hour); on err fail closed with 503. (6) if won is true: start the decision workflow with h.rt.Start(ctx, \"InwardDecision\", msg.UETR, raw); on Start error call h.idem.Release(ctx, \"inward:\"+msg.UETR) and write 503; on success write 202 with a short json body {\"uetr\":msg.UETR,\"status\":\"RECEIVED\"}. (7) if won is false (retransmit): compare payloadHash[:] to priorHash with a constant length check using a bytes-equal style comparison; if NOT equal write http.StatusUnprocessableEntity and (best-effort) raise an alarm — DO NOT replay. If equal and prior is non-empty, replay: set Content-Type application/json, write 200, write prior. If equal but prior is empty (decision still in flight) write http.StatusConflict. This handler must NOT touch the ledger (no money here). Safe for concurrent use."
+}

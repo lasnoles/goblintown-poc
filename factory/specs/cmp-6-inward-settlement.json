@@ -1,0 +1,19 @@
+{
+  "name": "CMP-6 Inward settlement workflow",
+  "package": "settlement",
+  "outFile": "lane/hkfps/inward/settlement/settlement.go",
+  "does": "The asynchronous, durable inward settlement workflow enqueued by the decision workflow after ACCP. It credits the beneficiary (or hold account) exactly once keyed by UETR. If settlement fails terminally after we already accepted to clearing, it issues a pacs.004 return — we can never un-accept, only return.",
+  "allowedImports": [
+    "context",
+    "encoding/json",
+    "errors",
+    "github.com/goblinetown/payment-engine/kernel",
+    "github.com/goblinetown/payment-engine/lane/durable"
+  ],
+  "forbiddenImports": ["dbos", "temporal"],
+  "forbiddenCalls": [],
+  "forbiddenRefs": [],
+  "contractFiles": ["kernel/contracts.go", "lane/durable/durable.go"],
+  "accepts": ["R-IN-8", "R-IN-9", "R-IDEM-5"],
+  "guidance": "CONTRACT FACT: every kernel.Ledger method has signature Method(ctx context.Context, tx kernel.Tx, op kernel.LedgerOp) (kernel.Receipt, error); the durable.Tx passed into a StepFunc IS a kernel.Tx, so pass it straight through. Every kernel.LedgerOp must set IdempotencyKey, Account, Amount, and Reference. -- Define func NewInwardSettlementWorkflow(k kernel.Kernel) durable.WorkflowFunc returning a closure func(wctx durable.WorkflowCtx) ([]byte, error). Logic: (1) uetr := wctx.WorkflowID(); raw := wctx.Input() (the original pacs.008). (2) STEP \"parse\" durable.RetryTransient: k.ISO.Parse to get beneficiary account, amount minor int64, currency. (3) STEP \"credit\" with durable.RetryUntilSuccess: call k.Ledger.Credit(ctx, tx, kernel.LedgerOp{IdempotencyKey: uetr, Account: beneficiary, Amount: kernel.Amount{Minor: amountMinor, Currency: kernel.Currency(currency)}, Reference: uetr}); the IdempotencyKey MUST be the bare uetr so a retransmit-driven re-entry credits exactly once. If Credit returns a TERMINAL business error (for example errors.Is(err, kernel.ErrAccountNotCredit)), do NOT keep retrying forever — break out to the return path. (4) On terminal credit failure: STEP \"return\" durable.RetryUntilSuccess building a pacs.004 via k.ISO.Build(ctx, kernel.Pacs004, map[string]string{\"uetr\": uetr, \"reason\": ...}); return a result with status \"RETURNED\". (5) On success return a small json result {\"uetr\":uetr,\"status\":\"SETTLED\"}. Distinguish transient errors (retry until success) from terminal business errors (kernel.ErrAccountNotCredit, kernel.ErrAccountNotFound) which route to the pacs.004 return path. Never silently drop a settled-but-failed inward payment."
+}

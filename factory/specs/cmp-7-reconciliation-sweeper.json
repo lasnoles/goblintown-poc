@@ -1,0 +1,18 @@
+{
+  "name": "CMP-7 Reconciliation and sweeper",
+  "package": "recon",
+  "outFile": "lane/hkfps/recon/recon.go",
+  "does": "Intraday reconciliation and a stuck-transaction sweeper. Ingests camt statements, runs a 3-way UETR-keyed tie-out (camt vs lane txn vs ledger) via the kernel Reconciler, and re-drives or escalates transactions stuck past SLA. Reconciliation is on the correctness path for a real-time rail, not a daily nicety.",
+  "allowedImports": [
+    "context",
+    "time",
+    "github.com/goblinetown/payment-engine/kernel",
+    "github.com/goblinetown/payment-engine/lane/durable"
+  ],
+  "forbiddenImports": ["dbos", "temporal"],
+  "forbiddenCalls": [],
+  "forbiddenRefs": [],
+  "contractFiles": ["kernel/contracts.go", "lane/durable/durable.go"],
+  "accepts": ["R-REC-1", "R-REC-2", "R-TMO-2"],
+  "guidance": "Define struct ReconService with fields recon kernel.Reconciler, errs kernel.ReconExceptionSink, and a constructor NewReconService(recon kernel.Reconciler, errs kernel.ReconExceptionSink) *ReconService. Provide: (1) func (s *ReconService) IngestAndTieOut(ctx context.Context, statement []byte, since time.Time) error that calls s.recon.IngestStatement(ctx, statement) then s.recon.TieOut(ctx, since), returning the first error. (2) Define a StuckTxn struct with fields Key string, State string, Age time.Duration. (3) func (s *ReconService) SweepStuck(ctx context.Context, stuck []StuckTxn, maxAge time.Duration) error that iterates stuck transactions; for any whose Age exceeds maxAge, raise an exception via s.errs.Raise(ctx, t.Key, kernel.ExAcceptedNotSettled, map[string]string{\"state\": t.State}) and continue (collect and return the first error if any). Use the kernel.ReconExceptionKind constants. Keep it dependency-light. The sweeper must be safe to run repeatedly (idempotent escalation): raising the same exception twice for the same stuck key is acceptable and must not panic. Add a brief comment that intraday cadence bounds the window during which money state can be wrong on a real-time rail."
+}
